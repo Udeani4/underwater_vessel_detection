@@ -1,0 +1,989 @@
+French Embassy Underwater Vessel Noise Challenge – Complete Explanation and Strategy
+This is an interesting competition, and I think it is worth exploring seriously, particularly because it combines machine learning, time-series analysis, signal processing, anomaly detection, and environmental monitoring.
+
+Unlike conventional Zindi competitions, where you receive labelled training data and build a classification or regression model, this competition presents a more unusual problem: you must teach a model to recognise underwater vessel noise when the actual South African training data has no verified vessel-noise labels.
+
+That makes the problem considerably more interesting.
+
+I'll break it down into:
+1. Understanding the competition.
+2. Understanding the datasets.
+3. Understanding the prediction objectives.
+4. The machine learning problem.
+5. Recommended modelling approaches.
+6. How I would structure the project.
+7. Feature engineering.
+8. Model development and validation.
+9. Submission strategy.
+10. A practical implementation roadmap.
+1. Understanding the Competition
+Competition: French Embassy Underwater Vessel Noise Challenge
+
+Sponsor: French Embassy in South Africa, Lesotho and Malawi, through its Le Shift Lab programme.
+
+Prize pool: $5,000 USD.
+
+Important dates:
+Event	Date
+Competition started	16 October 2026
+Submission deadline	13 December 2026
+Leaderboard reveal	29 January 2027
+As of 1 December 2026, approximately 12 days remain.
+What problem are they trying to solve?
+Ships and boats produce underwater noise through:
+- Engines.
+- Propellers.
+- Mechanical vibrations.
+- Water displacement.
+- Movement through the water.
+These sounds travel underwater and can interfere with marine animals.
+
+For example, whales and dolphins rely heavily on sound for communication, navigation, feeding and detecting their surroundings.
+
+The problem is that underwater microphones (called hydrophones) capture more than vessel noise.
+
+They also capture:
+- Wind-generated underwater noise.
+- Waves.
+- Marine animal sounds.
+- Rain.
+- Background ocean noise.
+- Other environmental sounds.
+Consequently, researchers need a way to distinguish vessel-related acoustic activity from other underwater sounds.
+
+The competition wants participants to develop machine learning models that can estimate how much of the measured underwater acoustic energy comes from an added vessel-passage sound.
+
+The ultimate objective is to support marine scientists in monitoring underwater noise along the South African coastline.
+The interesting part
+The organisers have provided real South African underwater acoustic measurements, but these measurements are unlabelled.
+
+You don't know which observations contain vessels.
+
+You don't know which observations contain whales or dolphins.
+
+You don't know which observations contain only environmental noise.
+
+This means you cannot approach the problem like a conventional supervised classification task.
+
+You need to develop a way of learning acoustic patterns using unlabelled data, external labelled datasets, or carefully constructed synthetic training examples.
+2. Understanding the Dataset
+This is probably the most important part of the competition.
+
+According to the competition's data documentation, there are three primary files.
+A. South_African_Real_Acoustics.zip
+This is the main training resource.
+
+It contains approximately:
+
+1,715,779 real acoustic measurement records from 10 monitoring sites along the South African coastline.
+
+The data is stored in Parquet format.
+
+Each site has its own acoustic data file, alongside supporting metadata.
+
+The data contains:
+Column	Description
+Site	Monitoring location
+Recorder	Hydrophone/recorder identifier
+t	Observation timestamp
+dur	Duration of observation in seconds
+TOL_*	Acoustic measurements across frequency bands
+Quality flags	Information about measurement quality
+The most important columns are the TOL_* columns.
+
+These represent underwater sound measurements across different frequency bands.
+What are frequency bands?
+Sound consists of different frequencies.
+
+Frequency determines how high or low a sound is.
+
+For example:
+- Low-frequency sounds: engines, large ships and some environmental sounds.
+- Mid-frequency sounds: mechanical sounds and other marine activity.
+- High-frequency sounds: certain biological sounds, smaller mechanical sources and environmental noise.
+The dataset measures sound energy across 25 frequency bands.
+
+The frequency centres range approximately from:
+
+31.6 Hz to 7,940 Hz.
+
+This is important because different vessels and environmental sources can produce different acoustic patterns.
+
+For example, a large ship might produce substantial low-frequency acoustic energy, while smaller vessels may have different frequency distributions.
+
+However, frequency alone cannot reliably identify vessel types.
+
+My recommendation: Don't approach the dataset as 25 independent numerical columns. Think of it as a time-frequency representation of underwater sound.
+B. Test.csv
+This is the dataset you must predict.
+
+It contains:
+- 1,500 observations.
+- 375 acoustic features per observation.
+- One ID column.
+Each observation represents a 15-minute underwater acoustic window.
+
+The 375 features come from:
+\[
+15 \text{ minutes} \times 25 \text{ frequency bands}
+\]
+Therefore:
+\[
+X \in \mathbb{R}^{1500 \times 375}
+\]
+Conceptually, each observation can be represented as a matrix:
+\[
+X_i =
+\begin{bmatrix}
+x_{1,1} & x_{1,2} & \cdots & x_{1,25}\\
+x_{2,1} & x_{2,2} & \cdots & x_{2,25}\\
+\vdots & \vdots & \ddots & \vdots\\
+x_{15,1} & x_{15,2} & \cdots & x_{15,25}
+\end{bmatrix}
+\]
+Where:
+- Rows represent minutes.
+- Columns represent frequency bands.
+- Values represent acoustic measurements.
+This is essentially a small time-frequency image.
+
+You could visualise it using a heatmap.
+
+For example:
+
+A vessel passing near a hydrophone might produce a distinctive acoustic pattern across several minutes.
+
+That pattern could be visible through:
+- Increasing acoustic energy.
+- Changes in low-frequency energy.
+- Persistent frequency-band activity.
+- Changes in spectral distribution.
+- A gradual increase and decrease in acoustic intensity.
+These characteristics are potentially useful for machine learning.
+
+One important detail: missing measurements are represented by blank cells. You will need to handle these appropriately.
+C. Sample_submission.csv
+This file provides the expected submission structure.
+
+It contains three columns:
+Column	Purpose
+ID	Unique test observation
+share_added_vessel	Predicted vessel energy contribution
+score_added_vessel	Predicted evidence score
+You must provide predictions for all 1,500 observations.
+
+We will examine what these two prediction columns mean next.
+3. Understanding What You Must Predict
+This is where I want you to pay particular attention.
+
+The competition requires two predictions.
+
+They are related, but they are not the same thing.
+Target 1: share_added_vessel
+This is the primary target used for leaderboard evaluation.
+
+It estimates the proportion of total acoustic energy contributed by an artificially added vessel-passage reference.
+
+The value must be between 0 and 1.
+
+For example:
+Prediction	Interpretation
+0.00	No added vessel-passage energy
+0.10	10% of measured energy came from the addition
+0.25	25% of measured energy came from the addition
+0.50	50% of measured energy came from the addition
+0.90	90% of measured energy came from the addition
+The important distinction is that this is an energy proportion, not a probability of vessel presence.
+
+Consider this example.
+
+A hydrophone measures a total acoustic energy of 100 units.
+
+A controlled vessel-passage addition contributes 30 units.
+
+Then:
+\[
+share\_added\_vessel = \frac{30}{100}
+\]
+\[
+=0.30
+\]
+Your model should predict 0.30.
+
+Notice that the background may already contain naturally occurring vessel noise.
+
+The target only measures the contribution of the controlled addition.
+
+This distinction is critical.
+Target 2: score_added_vessel
+This is a continuous evidence score.
+
+It indicates how strongly your model detects the presence of the added vessel-passage component.
+
+It should also be between 0 and 1.
+
+For example:
+Score	Interpretation
+0.05	Very weak evidence
+0.30	Some evidence
+0.75	Strong evidence
+0.95	Very strong evidence
+Unlike the first target, this is intended to express detection evidence.
+
+The organisers do not include this second target in the leaderboard RMSE calculation.
+
+However, it is relevant to the broader research objective.
+
+My recommendation: Develop a model that predicts both outputs, but prioritise share_added_vessel because that is what determines your leaderboard position.
+4. Understanding the Evaluation Metric
+The competition uses:
+\[
+Score = 1 - RMSE
+\]
+Where:
+\[
+RMSE = \sqrt{\frac{1}{n}\sum_{i=1}^{n}(y_i-\hat{y}_i)^2}
+\]
+Here:
+- \(y_i\) = actual vessel energy contribution.
+- \(\hat{y}_i\) = your predicted contribution.
+- \(n\) = number of observations.
+The closer your predictions are to the actual energy contributions, the higher your score.
+
+For example:
+RMSE	Leaderboard Score
+0.30	0.70
+0.20	0.80
+0.15	0.85
+0.10	0.90
+0.05	0.95
+This is a regression problem.
+
+It is not simply a binary classification problem where you predict whether a vessel exists.
+
+You need to estimate the actual energy contribution.
+
+This means a model that correctly identifies vessel presence but consistently overestimates its energy contribution could perform poorly.
+5. The Biggest Challenge: How Do You Train Without Labels?
+This is the most interesting aspect of the competition.
+
+Ordinarily, you would have something like:
+Acoustic Data	Vessel Present
+Observation 1	1
+Observation 2	0
+Observation 3	1
+Observation 4	0
+You could train a Random Forest, XGBoost, neural network or another classifier.
+
+But here, the real South African dataset has no verified vessel-noise labels.
+
+You cannot simply assume that an observation without an AIS vessel nearby contains no vessel noise.
+
+AIS data reports the positions of vessels, but it does not confirm which vessel produced a particular underwater sound.
+
+This creates an opportunity to explore several machine learning approaches.
+
+I would consider three main strategies.
+Approach 1: External labelled acoustic datasets
+This is one of my strongest recommendations.
+
+The competition explicitly permits the use of public external acoustic datasets.
+
+Two particularly interesting resources are:
+
+1. Ocean Networks Canada (ONC)
+
+Ocean Networks Canada Data Portal
+
+ONC provides oceanographic data, including underwater acoustic recordings.
+
+You can investigate recordings containing vessel activity and background ocean sounds.
+
+2. HearMyShip
+
+HearMyShip Dataset
+
+This is a dataset associated with ship-noise monitoring and underwater acoustic research.
+
+These resources are interesting because they could provide examples of real vessel-related acoustic signals.
+How would you use them?
+Suppose you obtain underwater recordings containing ship passages.
+
+Your workflow would be:
+1. Download the permitted audio recordings.
+2. Identify recordings containing vessel passages.
+3. Identify background recordings.
+4. Convert the audio into the same 25 frequency-band representation used by the competition.
+5. Construct 15-minute observation windows.
+6. Generate training examples by combining background recordings with vessel-passage references.
+7. Calculate the known vessel energy contribution.
+8. Train a regression model.
+This is important because the competition's inputs are not raw audio.
+
+They are acoustic frequency-band summaries.
+
+Therefore, your external datasets must be transformed into a compatible representation.
+Approach 2: Synthetic data augmentation
+This is probably the most important modelling strategy to investigate.
+
+Although the organisers do not provide synthetic training data, they explicitly permit participants to create their own augmentations.
+
+You can use the real South African acoustic measurements as background data.
+
+Then you introduce vessel-passage reference signals.
+
+The resulting mixture has a known vessel contribution.
+
+This gives you labelled training examples.
+Example
+Suppose you have:
+
+Background acoustic data:
+\[
+B = 100
+\]
+Vessel-passage acoustic data:
+\[
+V = 50
+\]
+If we combine them:
+\[
+M = B + V
+\]
+\[
+M = 150
+\]
+The vessel energy contribution is:
+\[
+y = \frac{V}{M}
+\]
+\[
+y = \frac{50}{150}
+\]
+\[
+y = 0.333
+\]
+Your training example becomes:
+Feature	Value
+Background energy	100
+Added vessel energy	50
+Total mixture energy	150
+Target	0.333
+You can repeat this process thousands of times with different background and vessel combinations.
+
+You now have a supervised regression dataset.
+An important technical consideration: decibels
+The measurements are expressed in decibels.
+
+You must not simply add two decibel values.
+
+You first need to convert them into linear energy units.
+
+For decibel values:
+\[
+E = 10^{L/10}
+\]
+Where:
+- \(L\) = decibel level.
+- \(E\) = corresponding linear energy representation.
+Then:
+\[
+E_{mixture}=E_{background}+E_{vessel}
+\]
+And:
+\[
+y=\frac{E_{vessel}}{E_{mixture}}
+\]
+The exact transformation must respect the convention used in the original acoustic exports.
+
+This is especially important because the competition explicitly defines its target using linear energy units.
+Why this approach is powerful
+You can generate many training examples with known targets.
+
+You can also control:
+- Vessel energy intensity.
+- Background noise intensity.
+- Vessel passage duration.
+- Frequency distribution.
+- Signal-to-noise ratio.
+- Missing measurements.
+This gives you considerable flexibility.
+
+However, there is an important limitation: synthetic mixtures may not perfectly reproduce the acoustic characteristics of real South African vessel passages.
+
+That is why I would combine this approach with real-data validation.
+Approach 3: Self-supervised learning and anomaly detection
+The third approach involves learning patterns from the 1.7 million unlabelled South African observations.
+
+You have a large amount of real underwater acoustic data.
+
+Although you don't know which observations contain vessels, you can still learn the structure of the acoustic environment.
+
+I would investigate:
+
+A. Autoencoders
+
+An autoencoder learns to reconstruct its input.
+
+You train it on acoustic observations.
+
+It learns common patterns in the underwater soundscape.
+
+When presented with an unusual observation, it may produce a larger reconstruction error.
+
+For example:
+- Ordinary background noise: low reconstruction error.
+- Unusual acoustic pattern: high reconstruction error.
+However, unusual does not necessarily mean vessel-related.
+
+A whale vocalisation, rain event or other environmental event could also produce a high reconstruction error.
+
+Therefore, an autoencoder is useful for identifying unusual acoustic activity, but it should not be treated as a vessel detector by itself.
+
+B. Isolation Forest
+
+This is another option for detecting unusual acoustic observations.
+
+It can identify observations that differ significantly from the general distribution.
+
+I would use it as an auxiliary feature generator rather than the primary regression model.
+
+C. Contrastive learning
+
+You could train a neural network to learn acoustic representations.
+
+The objective is to make similar acoustic patterns closer in the learned embedding space and dissimilar patterns farther apart.
+
+For example:
+- Similar vessel-passage patterns should have similar representations.
+- Different environmental acoustic patterns should have different representations.
+This becomes more interesting if you have external labelled acoustic recordings.
+6. My Recommended Overall Strategy
+I would not depend on only one of these approaches.
+
+I would combine them.
+
+The architecture I would investigate looks like this:
+             DATA SOURCES
+                  |
+       +----------+-----------+
+       |                      |
+       |                      |
+ South African Data     External Acoustic Data
+ (Unlabelled)            (ONC / HearMyShip)
+       |                      |
+       |                      |
+       v                      v
+ Data Exploration       Audio Processing
+       |                      |
+       v                      v
+ Feature Engineering    Frequency Band Extraction
+       |                      |
+       |                      |
+       +----------+-----------+
+                  |
+                  v
+         Synthetic Data Creation
+                  |
+                  v
+         Supervised Training Data
+                  |
+                  v
+          MACHINE LEARNING
+                  |
+       +----------+-----------+
+       |          |           |
+       v          v           v
+     XGBoost    CatBoost    Neural Network
+       |          |           |
+       +----------+-----------+
+                  |
+                  v
+          Ensemble Regression
+                  |
+                  v
+          Final Predictions
+                  |
+          +-------+-------+
+          |               |
+          v               v
+    share_added_     score_added_
+       vessel           vessel
+          |               |
+          +-------+-------+
+                  |
+                  v
+             Submission
+
+The challenge is to ensure that the models learn vessel-related acoustic characteristics rather than simply learning general differences between datasets.
+7. Feature Engineering: Where I Would Spend Significant Time
+I believe feature engineering could make a substantial difference in this competition.
+
+You have 15 minutes of acoustic measurements across 25 frequency bands.
+
+There are several useful features you can extract.
+
+I would divide them into five groups.
+A. Statistical features
+Calculate these across each frequency band:
+Feature	Purpose
+Mean	Average acoustic intensity
+Median	Central acoustic intensity
+Standard deviation	Variation in acoustic intensity
+Minimum	Lowest observed intensity
+Maximum	Highest observed intensity
+Range	Difference between maximum and minimum
+Skewness	Distribution asymmetry
+Kurtosis	Distribution characteristics
+25th percentile	Lower intensity distribution
+75th percentile	Upper intensity distribution
+For 25 frequency bands, you can generate multiple statistical features.
+
+For example:
+\[
+Mean_1, Mean_2, \ldots, Mean_{25}
+\]
+The same applies to standard deviation, maximum, minimum and other statistics.
+B. Frequency-domain features
+These are particularly important.
+
+You should investigate:
+
+1. Spectral centroid
+
+Measures the centre of acoustic energy distribution across frequencies.
+\[
+Centroid = \frac{\sum f_i E_i}{\sum E_i}
+\]
+Where:
+- \(f_i\) = frequency-band centre.
+- \(E_i\) = linear energy.
+2. Spectral bandwidth
+
+Measures how widely the acoustic energy is distributed across frequencies.
+
+3. Spectral entropy
+
+Measures how concentrated or distributed the acoustic energy is.
+
+4. Low-frequency energy ratio
+
+Calculate the proportion of energy in lower-frequency bands.
+
+For example:
+\[
+LowFreqRatio =
+\frac{E_{low}}{E_{total}}
+\]
+You can similarly calculate:
+- Mid-frequency energy ratio.
+- High-frequency energy ratio.
+5. Spectral rolloff
+
+Measures the frequency below which a specified percentage of the total energy is concentrated.
+
+These features could help distinguish different acoustic patterns.
+C. Temporal features
+Remember that each observation represents 15 minutes.
+
+You should investigate how the sound changes over time.
+
+Useful features include:
+- Mean energy per minute.
+- Maximum energy per minute.
+- Minimum energy per minute.
+- Energy variation.
+- First-order differences.
+- Second-order differences.
+- Moving averages.
+- Energy slopes.
+- Changes in frequency distribution.
+For example:
+\[
+\Delta E_t = E_t-E_{t-1}
+\]
+A vessel passing near a hydrophone may produce a changing acoustic signature over several minutes.
+
+Capturing this temporal behaviour could be useful.
+D. Time-frequency features
+These are derived from the 15 × 25 matrix.
+
+You can investigate:
+- Energy distribution across time and frequency.
+- Frequency-band correlations.
+- Temporal persistence.
+- Frequency-band co-occurrence.
+- Energy concentration.
+- Changes in spectral shape.
+These features are especially relevant if you eventually experiment with CNNs.
+E. Data quality features
+Do not overlook the missing measurements.
+
+Create features such as:
+- Number of missing cells.
+- Percentage of missing measurements.
+- Missing values per frequency band.
+- Missing values per minute.
+You should also investigate the quality flags in the real South African dataset.
+
+Bad measurements could affect the reliability of your predictions.
+8. Which Machine Learning Models Should You Try?
+I would approach model development progressively.
+
+There is no need to begin with deep learning.
+
+Start with models that are easier to interpret and validate.
+Model	Purpose	Priority
+Ridge Regression	Simple regression baseline	High
+Random Forest	Nonlinear relationships	High
+XGBoost	Tabular regression	Very high
+CatBoost	Nonlinear regression	Very high
+LightGBM	Efficient gradient boosting	Very high
+Isolation Forest	Anomaly detection	Medium
+Autoencoder	Unsupervised representation learning	High
+1D CNN	Learn temporal patterns	High
+2D CNN	Learn time-frequency patterns	High
+LSTM	Learn temporal dependencies	Medium
+Transformer	Learn complex temporal-frequency relationships	Experimental
+My preferred starting point: XGBoost and CatBoost
+Why?
+
+Your dataset is relatively small in terms of labelled test examples.
+
+You have 1,500 test observations, and your synthetic training data will depend on the quality of your external acoustic references.
+
+Tree-based models are a sensible starting point.
+
+They can learn nonlinear relationships between:
+- Acoustic energy.
+- Frequency distribution.
+- Temporal variation.
+- Spectral characteristics.
+- Background noise.
+I would build a feature-based model first.
+
+Then compare it with a neural network.
+CNN approach
+Your input is naturally represented as:
+\[
+15 \times 25
+\]
+This makes a 2D CNN worth investigating.
+
+A CNN could learn local patterns in the time-frequency matrix.
+
+For example, it could learn that certain frequency bands become active together over consecutive minutes.
+LSTM approach
+An LSTM could process the 15-minute sequence.
+
+Each minute would contain 25 frequency measurements.
+
+The input shape would be:
+\[
+(batch\_size, 15, 25)
+\]
+This allows the model to learn how underwater acoustic characteristics evolve over time.
+
+However, with only 15 time steps, I would compare an LSTM against a CNN rather than automatically assuming it will perform better.
+9. How I Would Validate the Model
+This is arguably as important as model selection.
+
+One of the biggest mistakes you could make is training on synthetic mixtures and assuming that a good validation score means the model will perform well on the competition test set.
+
+You need a carefully constructed validation strategy.
+Step 1: Create your synthetic dataset
+Use permitted external vessel-passage references and South African background measurements.
+
+Generate mixtures with known energy contributions.
+
+For example:
+Sample	Background	Vessel	Target
+1	100	10	0.091
+2	100	20	0.167
+3	100	50	0.333
+4	100	100	0.500
+5	100	200	0.667
+These numbers are illustrative.
+
+Your actual calculations must use the relevant linear energy values.
+Step 2: Split by source recording
+This is extremely important.
+
+Do not randomly split overlapping or closely related windows into training and validation sets.
+
+Otherwise, the model might see almost identical acoustic recordings in both sets.
+
+Instead, group by:
+- Original recording.
+- Recording date.
+- Vessel passage.
+- Background source.
+Use GroupKFold or a similar grouped validation strategy.
+Step 3: Evaluate different signal-to-noise ratios
+Test how well your model performs when vessel signals are:
+- Very weak.
+- Weak.
+- Moderate.
+- Strong.
+- Very strong.
+This is important because detecting a large ship in relatively quiet water is different from detecting a small vessel in a noisy environment.
+Step 4: Validate across monitoring sites
+Train using some South African monitoring sites and evaluate on others.
+
+This helps determine whether your model is learning general acoustic characteristics or memorising particular recording environments.
+Step 5: Compare against simple baselines
+At minimum, compare against:
+1. Constant mean prediction.
+2. Ridge Regression.
+3. XGBoost.
+4. CatBoost.
+5. Your best neural network.
+You should also investigate whether the model is systematically overestimating or underestimating vessel energy.
+10. AIS Data: An Additional Opportunity
+The competition provides access to AIS-related vessel-tracking information.
+
+AIS stands for Automatic Identification System.
+
+It is used by vessels to transmit information such as:
+- Vessel position.
+- Speed.
+- Direction.
+- Identification information.
+- Navigation status.
+This creates another potential source of information.
+
+Imagine that you have:
+Timestamp	Vessel Distance	Vessel Speed
+10:00	5 km	12 knots
+10:01	4 km	12 knots
+10:02	3 km	12 knots
+10:03	2 km	12 knots
+A vessel approaching a monitoring station could produce an increasing acoustic signal.
+
+You could engineer features such as:
+- Number of AIS vessels nearby.
+- Minimum vessel distance.
+- Average vessel distance.
+- Average vessel speed.
+- Vessel proximity over time.
+- Estimated vessel movement relative to the monitoring station.
+However, there is a major limitation.
+
+AIS presence does not prove that a particular vessel produced a particular underwater sound.
+
+AIS can therefore be used as weak supervision or supporting evidence, not as verified ground truth.
+
+Also, do not assume AIS information is available or aligned with every test example.
+11. The Research Write-up: An Opportunity Beyond the Leaderboard
+Something I particularly like about this competition is that it has additional research prizes.
+
+There are two $1,000 prizes for the best research write-ups.
+
+This means you can potentially distinguish yourself through the quality of your research, not just your leaderboard position.
+
+The organisers want participants to demonstrate how their models work on real South African measurements.
+
+One of the main requirements is producing a useful pressure map.
+What is a pressure map?
+Think of a map showing how vessel-related acoustic activity varies across monitoring sites and time.
+
+For example:
+Monitoring Site	January	February	March
+Site A	0.25	0.35	0.40
+Site B	0.10	0.15	0.20
+Site C	0.50	0.45	0.60
+These are illustrative values, not actual competition results.
+
+You could visualise this using:
+- Geographic maps.
+- Heatmaps.
+- Time-series charts.
+- Site-level comparisons.
+- Frequency-band visualisations.
+The objective is to demonstrate how acoustic activity varies spatially and temporally.
+
+An important qualification: without independent calibration, you should describe the results as relative acoustic activity, not absolute underwater sound pressure.
+
+You should also demonstrate that your model responds to vessel-related signals rather than simply detecting general underwater noise.
+
+This is where your research methodology becomes important.
+
+The organisers also encourage participants to explain uncertainty and limitations.
+12. My Proposed Project Structure
+I would organise the entire project as follows:
+UNDERWATER_VESSEL_NOISE/
+│
+├── data/
+│   │
+│   ├── raw/
+│   │   ├── South_African_Real_Acoustics/
+│   │   ├── Test.csv
+│   │   └── sample_submission.csv
+│   │
+│   ├── external/
+│   │   ├── ONC/
+│   │   └── HearMyShip/
+│   │
+│   └── processed/
+│       ├── background_data.parquet
+│       ├── vessel_references.parquet
+│       └── synthetic_training.parquet
+│
+├── notebooks/
+│   │
+│   ├── 01_data_exploration.ipynb
+│   ├── 02_acoustic_visualisation.ipynb
+│   ├── 03_external_data_processing.ipynb
+│   ├── 04_feature_engineering.ipynb
+│   ├── 05_synthetic_data_generation.ipynb
+│   ├── 06_model_training.ipynb
+│   ├── 07_model_validation.ipynb
+│   └── 08_ensemble_and_submission.ipynb
+│
+├── src/
+│   │
+│   ├── preprocessing.py
+│   ├── signal_processing.py
+│   ├── feature_engineering.py
+│   ├── synthetic_generator.py
+│   ├── train.py
+│   ├── predict.py
+│   └── evaluation.py
+│
+├── models/
+│   ├── xgboost_model.pkl
+│   ├── catboost_model.cbm
+│   └── cnn_model.keras
+│
+├── outputs/
+│   ├── submission.csv
+│   └── pressure_maps/
+│
+└── requirements.txt
+
+This structure will make experimentation and reproducibility easier.
+13. A Practical 12-Day Implementation Roadmap
+Since the competition closes on 13 December, I would prioritise the work rather than attempting every possible model.
+
+Here is how I would approach it.
+Day	Task	Expected outcome
+1	Download and explore competition data	Understand data structure
+2	Visualise acoustic measurements	Identify patterns
+3	Explore ONC and HearMyShip	Identify usable external recordings
+4	Process external acoustic recordings	Compatible frequency-band data
+5	Develop synthetic data generator	Labelled training dataset
+6	Feature engineering	Structured modelling dataset
+7	Train XGBoost and CatBoost	First regression models
+8	Train CNN/Autoencoder	Deep learning experiments
+9	Model validation and comparison	Select best models
+10	Ensemble and calibration	Improve predictions
+11	Pressure maps and research analysis	Research evidence
+12	Final submission and documentation	Reproducible solution
+I would not spend too much time experimenting with complicated architectures before establishing a reliable baseline.
+
+A well-constructed synthetic training pipeline could be more valuable than an unnecessarily complicated neural network.
+14. Competition Rules You Should Pay Attention To
+A few rules are particularly important.
+Rule	Requirement
+Programming tools	Open-source tools only
+Team size	Maximum 4 people
+Submissions	2 per day
+Total submissions	200
+External datasets	Permitted under applicable licences
+Pretrained models	Allowed if openly available to everyone
+AutoML	Not permitted
+Test data	Inference only; cannot be used for training, fine-tuning or calibration
+Code reproducibility	Required
+Private leaderboard	Approximately 70% of test observations
+One important point: you must select two submissions for final judging before the competition closes.
+
+The organisers can also request your code.
+
+The top 10 participants will be asked to submit their code within 48 hours after the competition closes.
+
+You should therefore maintain:
+- Fixed random seeds.
+- Documented preprocessing.
+- Model weights.
+- Dependency versions.
+- Training methodology.
+- Inference scripts.
+The full rules are available on the competition page.
+15. My Final Recommendation: What Would Give Us the Best Chance?
+If I were participating in this competition, I would concentrate on four major areas.
+Priority 1: Understanding acoustic signal processing
+Before training anything, understand how the 25 frequency bands behave.
+
+Investigate:
+- Frequency distributions.
+- Background noise patterns.
+- Temporal variations.
+- Energy concentrations.
+- Differences between monitoring sites.
+This foundation is essential.
+Priority 2: Building a reliable synthetic data generator
+I consider this the most important modelling component.
+
+You need to construct realistic vessel-plus-background acoustic mixtures with known energy contributions.
+
+The quality of this synthetic data will directly influence how useful your supervised models can be.
+
+I would spend considerable time ensuring that:
+- Energy calculations are correct.
+- Frequency bands are aligned.
+- Background and vessel references are compatible.
+- Missing values are handled consistently.
+- Mixtures represent realistic acoustic conditions.
+Priority 3: Develop an ensemble
+My initial model selection would be:
+1. XGBoost Regressor.
+2. CatBoost Regressor.
+3. 2D CNN.
+4. Autoencoder for auxiliary acoustic representations.
+Then investigate combining their predictions.
+
+For example:
+\[
+Prediction =
+0.4XGBoost+
+0.4CatBoost+
+0.2CNN
+\]
+These weights are only an initial illustration. You should determine suitable weights using independent validation data.
+Priority 4: Produce an excellent research write-up
+Don't focus exclusively on the leaderboard.
+
+The two additional research prizes create another opportunity.
+
+A strong research contribution could include:
+- Acoustic feature analysis.
+- Vessel-noise detection methodology.
+- Cross-site validation.
+- Model uncertainty.
+- Geographic pressure maps.
+- Comparisons between real and synthetic acoustic patterns.
+16. Where I Suggest We Begin
+I would like us to approach this as an actual machine learning research project rather than jumping straight into model training.
+
+There are five phases I would follow:
+Phase	Focus	Deliverable
+Phase 1	Data understanding	Comprehensive EDA
+Phase 2	Acoustic signal processing	Frequency-band extraction and analysis
+Phase 3	Synthetic data generation	Labelled training dataset
+Phase 4	Machine learning	Trained and validated models
+Phase 5	Research and submission	Final predictions and research write-up
+I suggest we start with Phase 1: Data Understanding and Exploratory Data Analysis.
+
+Specifically, I would want us to answer these questions before developing any models:
+1. How are the 1.7 million acoustic records distributed across the ten monitoring sites?
+2. What do the 25 frequency bands look like statistically?
+3. Are there identifiable acoustic patterns that could correspond to vessel passages?
+4. How does underwater noise vary over time?
+5. Are there significant differences between monitoring sites?
+6. How much missing data exists?
+7. Can we identify unusual acoustic events without labels?
+Once we understand these characteristics, we can make much more informed decisions about synthetic data generation and model architecture.
+
+My preferred starting point is to build a comprehensive EDA notebook in Python using Pandas, NumPy, Matplotlib and Seaborn. We should include statistical analysis, frequency-band heatmaps, temporal visualisations, site comparisons and anomaly exploration.
+
+That will give us the foundation for the entire competition.
